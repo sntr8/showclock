@@ -1,15 +1,9 @@
 import SwiftUI
 
-// The compact clock readout: the same countdown/clock text as the full kiosk
-// display, plus QLab's own "how much show is left" estimate (also shown to the
-// operator in Settings via ShowRemainingView) — the point being to have both
-// visible at a glance while working in another app.
-//
-// Deliberately a view of its own rather than layout living inside
-// MiniClockView: the Settings display picker renders this exact same thing as
-// its preview, and the button beside it pops it out into the floating window.
-// A preview that drifted from what popping out actually produced would be
-// worse than no preview, so both render this and can't disagree.
+// The pop-out's readout: the clock display mirrored 1:1 (DisplayMirror),
+// plus QLab's own "how much set is left" estimate underneath (also shown in
+// Settings via ShowRemainingView), which the display itself doesn't carry.
+// The point is having both at a glance while working in another app.
 struct MiniClockContent: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var qlab: QLabManager
@@ -19,12 +13,12 @@ struct MiniClockContent: View {
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     private let flashTimer = Timer.publish(every: 1.0 / 3.0, on: .main, in: .common).autoconnect()
 
-    private var showPlainClock: Bool { settings.isShowingPlainClock(at: now, qlab: qlab) }
-    private var diff: TimeInterval { settings.showEndDate.timeIntervalSince(now) }
-    private var isOvertime: Bool { diff < 0 }
-
-    private var mainText: String {
-        showPlainClock ? settings.clockString(now) : CountdownView.formatCountdown(diff)
+    // The display the clock goes on, at its last known size if it's
+    // unplugged right now; 1080p if it has never been seen.
+    private var displaySize: CGSize {
+        if let screen = settings.selectedScreen { return screen.frame.size }
+        let remembered = settings.selectedDisplayFrame.size
+        return remembered.width > 0 && remembered.height > 0 ? remembered : CGSize(width: 1920, height: 1080)
     }
 
     // Matches ShowRemainingView's formatting in MainView, so the number
@@ -53,31 +47,25 @@ struct MiniClockContent: View {
 
     var body: some View {
         GeometryReader { geo in
-            ZStack {
-                settings.selectedTheme.backgroundColor
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            VStack(spacing: 0) {
+                DisplayMirror(
+                    displaySize: displaySize,
+                    topInset: settings.selectedScreen?.safeAreaInsets.top ?? 0
+                )
 
-                VStack(spacing: geo.size.height * 0.06) {
-                    Text(mainText)
-                        .font(Font.system(size: geo.size.height * 0.42, weight: .bold).monospacedDigit())
-                        .fontWidth(.compressed)
-                        .minimumScaleFactor(0.01)
+                if let remainingText {
+                    Text(remainingText)
+                        .font(.system(size: geo.size.height * 0.1, weight: .regular, design: .monospaced))
+                        .foregroundStyle(settings.selectedTheme.accentColor)
                         .lineLimit(1)
-                        .foregroundStyle(settings.selectedTheme.primaryColor)
-                        .opacity(!showPlainClock && isOvertime && !flashOn ? 0 : 1)
-
-                    if let remainingText {
-                        Text(remainingText)
-                            .font(.system(size: geo.size.height * 0.13, weight: .regular, design: .monospaced))
-                            .foregroundStyle(settings.selectedTheme.accentColor)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.5)
-                            .opacity(runsLong && !flashOn ? 0 : 1)
-                    }
+                        .minimumScaleFactor(0.5)
+                        .opacity(runsLong && !flashOn ? 0 : 1)
+                        .padding(.horizontal, geo.size.width * 0.04)
+                        .padding(.vertical, geo.size.height * 0.04)
                 }
-                .padding(geo.size.width * 0.06)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .background(settings.selectedTheme.backgroundColor)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
         }
         .onReceive(clock) { now = $0 }
         .onReceive(flashTimer) { _ in flashOn.toggle() }

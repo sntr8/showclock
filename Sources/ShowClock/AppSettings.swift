@@ -37,6 +37,14 @@ class AppSettings: ObservableObject {
     @Published var selectedThemeID: UUID = Theme.night.id { didSet { saveIfLoaded() } }
     @Published var selectedDisplayID: CGDirectDisplayID = CGMainDisplayID() { didSet { saveIfLoaded() } }
     @Published var autoOpenClockOnLaunch: Bool = false { didSet { saveIfLoaded() } }
+    // The QLab workspace picked when several are open; see QLabManager
+    // .preferredWorkspaceName.
+    @Published var qlabWorkspaceName: String = "" { didSet { saveIfLoaded() } }
+    // Where the selected display last sat and what it was called, so the
+    // diagram can draw it greyed out while the clock waits for it to
+    // reconnect, including after a relaunch without it attached.
+    @Published var selectedDisplayFrame: CGRect = .zero { didSet { saveIfLoaded() } }
+    @Published var selectedDisplayName: String = "" { didSet { saveIfLoaded() } }
     @Published var showQRCode: Bool = true { didSet { saveIfLoaded() } }
     @Published var autoCheckForUpdates: Bool = false { didSet { saveIfLoaded() } }
     // Whether the one-time "want automatic update checks?" prompt has been
@@ -54,10 +62,12 @@ class AppSettings: ObservableObject {
         save()
     }
 
-    // The screen to open the clock on. Falls back to the main screen if the
-    // previously chosen display isn't connected anymore.
-    var resolvedScreen: NSScreen? {
-        NSScreen.screens.first(where: { $0.displayID == selectedDisplayID }) ?? NSScreen.main
+    // The screen to open the clock on, or nil if the chosen display isn't
+    // connected. Deliberately no fallback to NSScreen.main: that fallback is
+    // what opened the clock full screen over the laptop when macOS relaunched
+    // the app at login without the show display attached.
+    var selectedScreen: NSScreen? {
+        NSScreen.screens.first(where: { $0.displayID == selectedDisplayID })
     }
 
     var selectedTheme: Theme {
@@ -197,6 +207,9 @@ class AppSettings: ObservableObject {
         d.set(selectedThemeID.uuidString, forKey: "selectedThemeID")
         d.set(Int(selectedDisplayID), forKey: "selectedDisplayID")
         d.set(autoOpenClockOnLaunch, forKey: "autoOpenClockOnLaunch")
+        d.set(qlabWorkspaceName, forKey: "qlabWorkspaceName")
+        d.set(NSStringFromRect(selectedDisplayFrame), forKey: "selectedDisplayFrame")
+        d.set(selectedDisplayName, forKey: "selectedDisplayName")
         d.set(showQRCode, forKey: "showQRCode")
         d.set(autoCheckForUpdates, forKey: "autoCheckForUpdates")
         d.set(hasAskedAboutAutoUpdateCheck, forKey: "hasAskedAboutAutoUpdateCheck")
@@ -223,6 +236,9 @@ class AppSettings: ObservableObject {
         if d.object(forKey: "autoOpenClockOnLaunch") != nil {
             autoOpenClockOnLaunch = d.bool(forKey: "autoOpenClockOnLaunch")
         }
+        if let w = d.string(forKey: "qlabWorkspaceName") { qlabWorkspaceName = w }
+        if let f = d.string(forKey: "selectedDisplayFrame") { selectedDisplayFrame = NSRectFromString(f) }
+        if let n = d.string(forKey: "selectedDisplayName") { selectedDisplayName = n }
         if d.object(forKey: "showQRCode") != nil {
             showQRCode = d.bool(forKey: "showQRCode")
         }

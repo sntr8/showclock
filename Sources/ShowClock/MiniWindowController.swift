@@ -27,7 +27,7 @@ final class MiniWindowController: ObservableObject {
             .environmentObject(qlab)
 
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 260, height: 130),
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 210),
             styleMask: [.borderless, .resizable, .nonactivatingPanel],
             backing: .buffered,
             defer: false

@@ -19,7 +19,7 @@ struct ShowClockApp: App {
                 .environmentObject(display)
                 .environmentObject(miniWindow)
                 .onAppear { appDelegate.display = display }
-                .background(WindowAccessor { appDelegate.mainWindow = $0 })
+                .background(WindowAccessor { appDelegate.adoptMainWindow($0) })
         }
         .windowResizability(.contentSize)
         .defaultSize(width: 480, height: 760)
@@ -38,6 +38,11 @@ struct ShowClockApp: App {
                     }
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
                 }
+            }
+            CommandGroup(before: .windowList) {
+                Button("ShowClock") { appDelegate.showMainWindow() }
+                    .keyboardShortcut("0", modifiers: .command)
+                Divider()
             }
             CommandGroup(after: .toolbar) {
                 Button(settings.showQRCode ? "Hide QR Code" : "Show QR Code") {
@@ -100,6 +105,51 @@ struct ShowClockApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var display: DisplayWindowController?
     weak var mainWindow: NSWindow?
+    private var closeKeyMonitor: Any?
+
+    // The main window's close button and Cmd+W hide it instead of closing it.
+    // Closed for real, it was gone for good mid-show: clicking the Dock icon
+    // only reopens a window when the app has none visible, and the clock
+    // display (or pop-out) always counts as one; the pop-out's toggle lives
+    // in this window, so that was stranded too. Only a relaunch brought them
+    // back. Hiding also keeps MainView alive, whose onAppear does once-only
+    // work (QLab connect, auto-open, the update prompt) that a recreated
+    // window would run again.
+    func adoptMainWindow(_ window: NSWindow) {
+        mainWindow = window
+        if let closeButton = window.standardWindowButton(.closeButton) {
+            closeButton.target = self
+            closeButton.action = #selector(hideMainWindow)
+        }
+        // performClose: (what Cmd+W sends) closes the window directly rather
+        // than going through the close button's action, so it's caught here.
+        guard closeKeyMonitor == nil else { return }
+        closeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.window === self.mainWindow,
+                  event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                  event.charactersIgnoringModifiers == "w" else { return event }
+            self.hideMainWindow()
+            return nil
+        }
+    }
+
+    @objc func hideMainWindow() {
+        mainWindow?.orderOut(nil)
+    }
+
+    func showMainWindow() {
+        guard let mainWindow else { return }
+        if mainWindow.isMiniaturized { mainWindow.deminiaturize(nil) }
+        NSApp.activate(ignoringOtherApps: true)
+        mainWindow.makeKeyAndOrderFront(nil)
+    }
+
+    // Dock icon click. Always brings the main window back, rather than
+    // AppKit's default of doing nothing while any window is visible.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return false
+    }
 
     // A second launch (double-click, Spotlight, "open -a" from a script, etc.)
     // would otherwise run alongside the first, both trying to bind QLab's OSC

@@ -25,10 +25,10 @@ ShowClock puts a full-screen clock on an external display for stage managers, op
 ## Features
 
 - **Full-screen clock display**, pinned to whichever connected display you choose, with a live preview in Settings so you can see exactly what it'll show before opening it.
-- **QLab integration** over OSC: shows the next cue's name, and estimates the whole rest-of-show remaining time (current cue plus every armed cue still ahead of it) — not just what's playing right now.
+- **QLab integration** over OSC (pick the workspace when several are open): shows the next cue's name, and estimates the whole rest-of-show remaining time (current cue plus every armed cue still ahead of it) — not just what's playing right now.
 - **Optional show-end time**: countdown to it, then automatic overtime once it passes, reverting to a plain clock once QLab says the show is actually over (with a brief configurable hold so it doesn't cut over instantly). Skip it entirely and ShowClock just runs as a continuous clock.
-- **Pinned mini window**: a small always-on-top clock you can leave floating over other apps, for keeping an eye on the show without the full-screen display.
-- **Multiple displays**, with automatic re-detection if something connects or disconnects mid-show.
+- **Pinned mini window**: an always-on-top copy of the clock display you can leave floating over other apps, with the set's remaining time underneath.
+- **Multiple displays**, with automatic re-detection if something connects or disconnects mid-show. If the clock's display drops out, the clock closes instead of jumping onto your laptop screen, and reopens when the display comes back.
 - **Day/Night themes**, plus a built-in editor for your own.
 - **Update checking** against GitHub Releases, manual or automatic.
 - A confirmation before quitting while the display is open, so Cmd+Q mid-show doesn't silently drop your QLab connection.
@@ -44,7 +44,7 @@ Download the latest `ShowClock-X.Y.Z.dmg` from [Releases](https://github.com/snt
 
 ## Using it with QLab
 
-1. In QLab, enable OSC: **Workspace Settings → OSC**, and set a passcode there if you want one.
+1. In QLab, enable OSC: **Workspace Settings → OSC**. ShowClock needs **View** access, either without a passcode or under a passcode you enter in ShowClock.
 2. In ShowClock's Settings, enter QLab's IP address (`127.0.0.1` if it's the same Mac) and port (`53000` by default), plus the passcode if you set one, then **Connect**.
 3. Set your show's start time (and, optionally, an end time) under **Show Times**.
 4. Pick a display and **Open Clock Display**.

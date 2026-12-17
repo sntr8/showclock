@@ -14,6 +14,9 @@ struct ContentView: View {
     // line straight underneath the housing where it simply isn't visible.
     // The background still extends under it — only the text is inset.
     var topInset: CGFloat = 0
+    // For DisplayMirror: drops the QR code and close button, which are
+    // chrome around the clock rather than part of it.
+    var isMirror = false
     let onClose: () -> Void
     @State private var now = Date()
     @State private var flashOn = true
@@ -52,7 +55,7 @@ struct ContentView: View {
 
                 // White backing regardless of theme: a black QR code on the
                 // Night theme's black background would be unreadable otherwise.
-                if settings.showQRCode {
+                if settings.showQRCode && !isMirror {
                     VStack(spacing: qrSize * 0.08) {
                         QRCodeView(content: "https://github.com/sntr8/showclock/releases")
                             .frame(width: qrSize, height: qrSize)
@@ -70,22 +73,50 @@ struct ContentView: View {
                 // Always-available, mouse-only way to close the display: keyboard
                 // routing to this window can't be relied on (activation policy/
                 // first-responder quirks), so this is the one guaranteed escape hatch.
-                Button {
-                    onClose()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 20))
+                if !isMirror {
+                    Button {
+                        onClose()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 20))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(settings.selectedTheme.accentColor)
+                    .padding(16)
+                    .opacity(hoveringClose ? 0.9 : 0.2)
+                    .onHover { hoveringClose = $0 }
+                    .help("Close clock display")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(settings.selectedTheme.accentColor)
-                .padding(16)
-                .opacity(hoveringClose ? 0.9 : 0.2)
-                .onHover { hoveringClose = $0 }
-                .help("Close clock display")
             }
         }
         .frame(minWidth: 400, minHeight: 250)
         .onReceive(clock) { now = $0 }
         .onReceive(flashTimer) { _ in flashOn.toggle() }
+    }
+}
+
+// The clock display in miniature, for the Settings diagram and the pop-out:
+// ContentView itself, laid out at the display's real size and scaled to fit,
+// so it matches the display 1:1. Both used to draw a separate compact layout
+// (different font sizing, no "Show at"/"Next" line), which never did.
+// Letterboxed in the theme's background when the shapes differ.
+struct DisplayMirror: View {
+    @EnvironmentObject var settings: AppSettings
+    let displaySize: CGSize
+    var topInset: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            let scale = min(geo.size.width / displaySize.width, geo.size.height / displaySize.height)
+            ZStack {
+                settings.selectedTheme.backgroundColor
+                ContentView(topInset: topInset, isMirror: true, onClose: {})
+                    .frame(width: displaySize.width, height: displaySize.height)
+                    .scaleEffect(scale)
+                    .frame(width: displaySize.width * scale, height: displaySize.height * scale)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .allowsHitTesting(false)
     }
 }

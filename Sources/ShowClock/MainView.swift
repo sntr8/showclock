@@ -44,19 +44,26 @@ struct MainView: View {
                     // screen (needed so it picks up that display's Space)
                     // without stealing focus from Settings, unlike the
                     // explicit "Open Clock Display" button below.
-                    guard display.isShowing, let screen = settings.resolvedScreen else { return }
+                    // Picking a connected display while waiting for the old
+                    // one counts too: the clock is meant to be up somewhere.
+                    guard display.isShowing || display.waitingDisplayID != nil,
+                          let screen = settings.selectedScreen else { return }
                     display.show(on: screen, settings: settings, qlab: qlab, activate: false)
                 }
 
                 HStack {
-                    Button(display.isShowing ? "Close Clock Display" : "Open Clock Display") {
-                        if display.isShowing {
+                    Button(display.isShowing || display.waitingDisplayID != nil ? "Close Clock Display" : "Open Clock Display") {
+                        if display.isShowing || display.waitingDisplayID != nil {
                             display.close()
-                        } else if let screen = settings.resolvedScreen {
+                        } else if let screen = settings.selectedScreen {
                             display.show(on: screen, settings: settings, qlab: qlab)
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    // Nothing to open on until the chosen display is back or
+                    // another one is picked in the diagram above.
+                    .disabled(!display.isShowing && display.waitingDisplayID == nil
+                              && !display.connectedDisplayIDs.contains(settings.selectedDisplayID))
                     .focused($focusedField, equals: .openDisplay)
 
                     // No display name here: the arrangement diagram above
@@ -117,6 +124,21 @@ struct MainView: View {
                 Text("Only needed if the workspace has an OSC passcode set (Workspace Settings → OSC).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                // Only with a choice to make. Remembered by name, so the
+                // same show is picked again next time it's open.
+                if qlab.workspaces.count > 1 {
+                    Picker("Workspace", selection: Binding(
+                        get: { qlab.currentWorkspaceName ?? "" },
+                        set: { name in
+                            settings.qlabWorkspaceName = name
+                            qlab.selectWorkspace(named: name)
+                        }
+                    )) {
+                        ForEach(qlab.workspaces) { ws in
+                            Text(ws.name).tag(ws.name)
+                        }
+                    }
+                }
                 HStack {
                     if !isConnectedWithCurrentSettings {
                         Button("Connect") {
@@ -209,13 +231,14 @@ struct MainView: View {
         .onAppear {
             guard !didAutoConnect else { return }
             didAutoConnect = true
+            qlab.preferredWorkspaceName = settings.qlabWorkspaceName
             qlab.start(host: settings.qlabHost, port: settings.qlabPort, passcode: settings.qlabPasscode, replyPort: UInt16(settings.qlabReplyPort))
             installClickToResignMonitor()
             // activate: false — Settings should stay the frontmost, focused
             // window at launch; the clock display should just quietly appear
             // on its target screen alongside it, not steal focus away.
-            if settings.autoOpenClockOnLaunch, let screen = settings.resolvedScreen {
-                display.show(on: screen, settings: settings, qlab: qlab, activate: false)
+            if settings.autoOpenClockOnLaunch {
+                display.open(displayID: settings.selectedDisplayID, settings: settings, qlab: qlab, activate: false)
             }
             // Without this, launching via `swift run` (or any unbundled
             // executable) never makes the app the frontmost/active one —

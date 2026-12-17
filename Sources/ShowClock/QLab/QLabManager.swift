@@ -22,6 +22,20 @@ class QLabManager: ObservableObject {
     // plain clock the instant it does.
     @Published private(set) var remainingReachedZeroAt: Date? = nil
 
+    struct Workspace: Identifiable, Equatable {
+        let id: String
+        let name: String
+    }
+    // Every workspace open in QLab, for the picker Settings shows when
+    // there's more than one. QLab serves them all on the one port; the
+    // workspace ID in each address is what tells them apart.
+    @Published private(set) var workspaces: [Workspace] = []
+    @Published private(set) var currentWorkspaceName: String?
+    // The workspace to attach to when several are open, by name (IDs are
+    // per-file and change when a show is re-saved as a copy). Falls back to
+    // the first one QLab lists when it isn't open.
+    var preferredWorkspaceName: String?
+
     private(set) var host: String = "127.0.0.1"
     private(set) var port: UInt16 = 53000
     private var listenPort: UInt16 = 53001
@@ -196,6 +210,8 @@ class QLabManager: ObservableObject {
             self.totalRemainingSeconds = nil
             self.remainingReachedZeroAt = nil
             self.statusMessage = "Not connected"
+            self.workspaces = []
+            self.currentWorkspaceName = nil
         }
     }
 
@@ -213,11 +229,23 @@ class QLabManager: ObservableObject {
                 }
 
                 if let wid = self.workspaceID {
+                    // Found the workspace but /connect hasn't succeeded yet
+                    // (passcode refused, or no View access): ask again each
+                    // tick, so fixing it in QLab's OSC Access turns the dot
+                    // green on its own. QLab applies the change to the live
+                    // session, so without this the cue name started showing
+                    // while the status still said refused.
+                    if !self.isConnected {
+                        self.sendOSC("/workspace/\(wid)/connect", stringArg: self.passcode.isEmpty ? nil : self.passcode)
+                    }
                     self.sendOSC("/workspace/\(wid)/selectedCues")
                     self.sendOSC("/workspace/\(wid)/runningOrPausedCues")
                     self.pollTickCount += 1
                     if self.pollTickCount % Self.structureRefreshEveryNTicks == 1 {
                         self.sendOSC("/workspace/\(wid)/cueLists/uniqueIDs")
+                        // So opening or closing another workspace shows up
+                        // in the picker without reconnecting.
+                        self.sendOSC("/workspaces")
                     }
                 } else {
                     // No workspace (never found one, or just lost the
@@ -239,7 +267,9 @@ class QLabManager: ObservableObject {
         }
     }
 
-    private func markDisconnected() {
+    // keepWorkspaceList is for switching workspaces, where QLab itself is
+    // fine and the picker shouldn't blink out while the new one connects.
+    private func markDisconnected(status: String = "Connection lost", keepWorkspaceList: Bool = false) {
         workspaceID = nil
         cueOrder = []
         cueIndexForID = [:]
@@ -262,14 +292,59 @@ class QLabManager: ObservableObject {
             self.hasActiveCues = false
             self.totalRemainingSeconds = nil
             self.remainingReachedZeroAt = nil
-            self.statusMessage = "Connection lost"
+            self.statusMessage = status
+            self.currentWorkspaceName = nil
+            if !keepWorkspaceList { self.workspaces = [] }
         }
+    }
+
+    private func attach(to ws: Workspace) {
+        // dispatchReply runs on the background receive thread; hop to
+        // main before touching workspaceID since it's also read/written
+        // from the main-thread poll timer and stop().
+        DispatchQueue.main.async {
+            self.workspaceID = ws.id
+            self.currentWorkspaceName = ws.name
+        }
+        workspaceName = ws.name
+        // Don't report connected yet: QLab requires a passcode (if the
+        // workspace has one set) before it accepts anything else, and a
+        // failed /connect here would otherwise leave us silently polling
+        // into the void while still showing a green "connected" dot.
+        sendOSC("/workspace/\(ws.id)/connect", stringArg: passcode.isEmpty ? nil : passcode)
+    }
+
+    // From the Settings picker. Drops everything cached about the old
+    // workspace's cues, then connects to the new one directly; the list
+    // stays, since QLab itself hasn't gone anywhere.
+    func selectWorkspace(named name: String) {
+        preferredWorkspaceName = name
+        guard let ws = workspaces.first(where: { $0.name == name }), ws.id != workspaceID else { return }
+        markDisconnected(status: "Connecting...", keepWorkspaceList: true)
+        workspaceID = ws.id
+        workspaceName = ws.name
+        // Queued, not set directly: markDisconnected's own main-queue reset
+        // clears currentWorkspaceName and would otherwise land after this,
+        // leaving the picker blank.
+        DispatchQueue.main.async { self.currentWorkspaceName = ws.name }
+        sendOSC("/workspace/\(ws.id)/connect", stringArg: passcode.isEmpty ? nil : passcode)
     }
 
     // MARK: - UDP send
 
     private func sendOSC(_ address: String, stringArg: String? = nil) {
         guard socketFd >= 0 else { return }
+        // A bare /cue_id/ address goes to every open workspace, and each one
+        // answers. With two shows open, the other one's replies ("denied",
+        // since this client never connected to it, or another show's cue
+        // data) landed here as if from ours, and "denied" reads as access
+        // revoked, which dropped the connection every few seconds. Scoped to
+        // our workspace, only it answers. handleIncoming strips the prefix
+        // back off, so the reply handlers still see /cue_id/... .
+        var address = address
+        if address.hasPrefix("/cue_id/"), let wid = workspaceID {
+            address = "/workspace/\(wid)" + address
+        }
         let msg = buildOSCMessage(address: address, stringArg: stringArg)
         var dest = sockaddr_in()
         dest.sin_family = sa_family_t(AF_INET)
@@ -301,7 +376,11 @@ class QLabManager: ObservableObject {
         // QLab replies land on "/reply" + the original address, e.g. "/reply/workspaces",
         // with a single JSON string argument (not "/reply" with the path as an arg).
         guard address.hasPrefix("/reply/"), let json = args.first else { return }
-        let query = String(address.dropFirst("/reply".count))
+        var query = String(address.dropFirst("/reply".count))
+        // See sendOSC: cue queries go out scoped to the workspace.
+        if query.hasPrefix("/workspace/"), let cueRange = query.range(of: "/cue_id/") {
+            query = String(query[cueRange.lowerBound...])
+        }
         // dispatchReply (and everything it touches: cueOrder, cueDuration,
         // cueType, cueArmed, activeCueElapsed, cueIndexForID, selectedCueID,
         // lastReplyAt) must run on the same thread that reads them — the
@@ -326,27 +405,74 @@ class QLabManager: ObservableObject {
               let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else { return }
         let ok = (obj["status"] as? String) == "ok"
 
+        // Anything stamped with another workspace's ID isn't ours: a late
+        // reply from the workspace just switched away from, or one that
+        // answered a query it shouldn't have seen. Replies with no ID
+        // (/workspaces) or before we've picked one pass through.
+        if let replyWorkspace = obj["workspace_id"] as? String,
+           let current = workspaceID, replyWorkspace != current {
+            return
+        }
+
+        // Access revoked mid-session (OSC Access changed in QLab): every query
+        // now comes back "denied". QLab still replies, so the disconnect
+        // watchdog stays satisfied, and these replies used to be dropped,
+        // leaving a green dot over a frozen cue name. Drop the cue state
+        // like a lost connection; the next tick rediscovers the workspace
+        // and keeps resending /connect until access is back.
+        if (obj["status"] as? String) == "denied" {
+            DispatchQueue.main.async {
+                guard self.isConnected else { return }
+                self.markDisconnected(status: "Connection refused: check passcode")
+            }
+            return
+        }
+
+        // The workspace was closed in QLab: QLab answers queries addressed to
+        // its ID with "error", and since it's still answering, the
+        // disconnect watchdog never fired either. The display kept the closed
+        // show's name and status while another workspace was open. Only
+        // workspace-level queries count; an error on a /cue_id/ query just
+        // means that one cue is gone. markDisconnected clears the ID, so the
+        // next tick's /workspaces picks up whatever is open now.
+        if (obj["status"] as? String) == "error", query.hasPrefix("/workspace/") {
+            DispatchQueue.main.async {
+                guard self.workspaceID != nil else { return }
+                self.markDisconnected()
+            }
+            return
+        }
+
         if query == "/workspaces" {
-            guard ok, let list = obj["data"] as? [[String: Any]],
-                  let first = list.first,
-                  let wid = first["uniqueID"] as? String else {
+            let list = (obj["data"] as? [[String: Any]] ?? []).compactMap { ws -> Workspace? in
+                guard let id = ws["uniqueID"] as? String else { return nil }
+                return Workspace(id: id, name: (ws["displayName"] as? String) ?? id)
+            }
+            DispatchQueue.main.async { self.workspaces = list }
+            // Also arrives periodically while attached, only to keep the
+            // picker's list current.
+            guard workspaceID == nil else { return }
+            guard ok, let pick = list.first(where: { $0.name == preferredWorkspaceName }) ?? list.first else {
                 setStatus("No workspaces found")
                 return
             }
-            // dispatchReply runs on the background receive thread; hop to
-            // main before touching workspaceID since it's also read/written
-            // from the main-thread poll timer and stop().
-            DispatchQueue.main.async { self.workspaceID = wid }
-            workspaceName = (first["displayName"] as? String) ?? wid
-            // Don't report connected yet: QLab requires a passcode (if the
-            // workspace has one set) before it accepts anything else, and a
-            // failed /connect here would otherwise leave us silently polling
-            // into the void while still showing a green "connected" dot.
-            sendOSC("/workspace/\(wid)/connect", stringArg: passcode.isEmpty ? nil : passcode)
+            attach(to: pick)
 
         } else if query.hasSuffix("/connect") {
             guard ok else {
                 setStatus("QLab rejected connection — check passcode")
+                return
+            }
+            // QLab 5 accepts the connect but lists what it grants after the
+            // colon ("ok:view|edit|control"). A workspace whose OSC access
+            // gives this passcode (or no passcode) nothing replies "ok:", and
+            // then refuses every cue query with status "denied". That used to
+            // read as a green "Connected" with the cue name and set remaining
+            // silently never appearing. QLab 4 replies a bare "ok", with no
+            // list, and has no per-permission access to lack.
+            if let data = obj["data"] as? String, data.hasPrefix("ok:"),
+               !data.dropFirst(3).split(separator: "|").contains("view") {
+                setStatus("Connection refused: check passcode")
                 return
             }
             setStatus("Connected: \(workspaceName ?? workspaceID ?? "")")
